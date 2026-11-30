@@ -13,11 +13,13 @@ from server.nodes import (
     collect_reference_assets,
     dispatch_frame_redos,
     dispatch_shot_frames,
+    dispatch_videos,
     frames_cancelled,
     initialize_revision,
     make_approve_frames,
     make_check_frames,
     make_collect_shot_frames,
+    make_compose_videos,
     make_generate_shot_frames,
     make_prepare_shot_frames,
     make_prepare_visual_bible,
@@ -26,6 +28,7 @@ from server.nodes import (
     make_review_frames,
     make_revise_from_review,
     prepare_frame_redos,
+    prepare_videos,
     review_storyboard,
     route_after_references,
     storyboard_approved,
@@ -34,6 +37,7 @@ from server.nodes import (
 from server.services import (
     ImageGenerator,
     ImageRuntimeConfig,
+    VideoService,
     build_image_generator_from_env,
 )
 from server.states import ComicDramaState
@@ -42,6 +46,7 @@ from server.workflows.prepare_storyboard_review import (
     build_prepare_storyboard_review_graph,
 )
 from server.workflows.story_planning import build_story_planning_graph
+from server.workflows.shot_video import build_shot_video_graph
 
 
 def route_validation(
@@ -60,6 +65,7 @@ def build_graph(
     generation_profile: str | None = None,
     frame_store: AssetStore | None = None,
     max_concurrency: int | None = None,
+    video_service: VideoService | None = None,
     checkpointer=None,
 ):
     if image_generator is None:
@@ -83,6 +89,8 @@ def build_graph(
         or concurrency < 1
     ):
         raise ValueError("max_concurrency 必须为正整数")
+
+    video_service = video_service or VideoService(frame_store)
 
     # 创建子图
     planning_graph = build_story_planning_graph(text_model)
@@ -149,6 +157,9 @@ def build_graph(
     )
     builder.add_node("frames_approved", make_approve_frames(frame_store))
     builder.add_node("frames_cancelled", frames_cancelled)
+    builder.add_node("prepare_videos", prepare_videos)
+    builder.add_node("generate_video", build_shot_video_graph(video_service))
+    builder.add_node("compose_videos", make_compose_videos(video_service))
 
     # 连边
     builder.add_edge(START, "story_planning")
@@ -192,9 +203,16 @@ def build_graph(
         path_map=["regenerate_frame"],
     )
     builder.add_edge("regenerate_frame", "check_frames")
-    builder.add_edge("frames_approved", END)
+
+    builder.add_edge("frames_approved", "prepare_videos")
+    builder.add_conditional_edges(
+        "prepare_videos", dispatch_videos, ["generate_video", END]
+    )
+    builder.add_edge("generate_video", "compose_videos")
+    builder.add_edge("compose_videos", END)
     builder.add_edge("frames_cancelled", END)
     builder.add_edge("storyboard_cancelled", END)
+
     return builder.compile(checkpointer=checkpointer).with_config(
         {"max_concurrency": concurrency}
     )

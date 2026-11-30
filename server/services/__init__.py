@@ -8,6 +8,7 @@ from .image import (
     OpenAIImageGenerator,
     build_image_generator_from_env,
 )
+from .video import VideoService
 
 __all__ = [
     "FakeImageGenerator",
@@ -15,5 +16,6 @@ __all__ = [
     "ImageGenerator",
     "ImageRuntimeConfig",
     "OpenAIImageGenerator",
+    "VideoService",
     "build_image_generator_from_env",
 ]

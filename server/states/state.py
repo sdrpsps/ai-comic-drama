@@ -119,6 +119,16 @@ class ComicDramaState(TypedDict):
     # 后续视频生成阶段，主要消费这里的数据
     approved_frames: NotRequired[dict[str, dict]]
 
+    # 这是和视频生成相关的图的状态
+    # 存储视频生成任务
+    video_jobs: NotRequired[list[dict]]
+    # 存储生成的视频结果
+    video_results: Annotated[dict[str, dict], operator.or_]
+    # 存储生成视频失败的信息，注意这里存储的错误信息，是整批分镜生成后的一个错误情况
+    video_error: NotRequired[str]
+    # 最终视频（合并之后的视频）的路径
+    final_video_path: NotRequired[str]
+
     # 记录当前所处的阶段
     # 例：首次输入 "submitted"；分镜待审 "quality_passed"；成片待审 "final_video_ready"；验收通过 "final_video_approved"
     current_stage: str
