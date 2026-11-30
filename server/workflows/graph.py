@@ -1,17 +1,33 @@
 # 主图（父图）
 
+import os
+from pathlib import Path
 from typing import Literal
 
 from langgraph.graph import END, START, StateGraph
 
 from server.model import TextModel, build_text_model
 from server.nodes import (
+    FrameRedoInput,
+    ShotFrameInput,
     collect_reference_assets,
+    dispatch_frame_redos,
+    dispatch_shot_frames,
+    frames_cancelled,
     initialize_revision,
+    make_approve_frames,
+    make_check_frames,
+    make_collect_shot_frames,
+    make_generate_shot_frames,
+    make_prepare_shot_frames,
     make_prepare_visual_bible,
     make_reference_node,
+    make_regenerate_frame,
+    make_review_frames,
     make_revise_from_review,
+    prepare_frame_redos,
     review_storyboard,
+    route_after_references,
     storyboard_approved,
     storyboard_cancelled,
 )
@@ -21,6 +37,7 @@ from server.services import (
     build_image_generator_from_env,
 )
 from server.states import ComicDramaState
+from server.storage import AssetStore
 from server.workflows.prepare_storyboard_review import (
     build_prepare_storyboard_review_graph,
 )
@@ -41,6 +58,8 @@ def build_graph(
     *,
     image_generator: ImageGenerator | None = None,
     generation_profile: str | None = None,
+    frame_store: AssetStore | None = None,
+    max_concurrency: int | None = None,
     checkpointer=None,
 ):
     if image_generator is None:
@@ -49,6 +68,22 @@ def build_graph(
         generation_profile = f"{config.provider}:{config.model if config.provider == 'openai' else 'fake-image-v1'}"
     elif generation_profile is None:
         raise ValueError("注入图像生成器时必须明确 generation_profile")
+
+    # 所有图像节点使用同一素材根目录。注入生成器时应同时注入对应的存储。
+    if frame_store is None:
+        frame_store = AssetStore(Path(__file__).resolve().parents[2])
+    concurrency = (
+        max_concurrency
+        if max_concurrency is not None
+        else int(os.getenv("SHOT_FRAME_MAX_CONCURRENCY", "3"))
+    )
+    if (
+        isinstance(concurrency, bool)
+        or not isinstance(concurrency, int)
+        or concurrency < 1
+    ):
+        raise ValueError("max_concurrency 必须为正整数")
+
     # 创建子图
     planning_graph = build_story_planning_graph(text_model)
     prepare_graph = build_prepare_storyboard_review_graph(text_model)
@@ -95,6 +130,25 @@ def build_graph(
         make_reference_node(image_generator, purpose="scene_reference"),
     )
     builder.add_node("collect_reference_assets", collect_reference_assets)
+    builder.add_node(
+        "prepare_shot_frames", make_prepare_shot_frames(frame_store, generation_profile)
+    )
+    builder.add_node(
+        "generate_shot_frames",
+        make_generate_shot_frames(image_generator),
+        input_schema=ShotFrameInput,
+    )
+    builder.add_node("collect_shot_frames", make_collect_shot_frames(frame_store))
+    builder.add_node("check_frames", make_check_frames(frame_store))
+    builder.add_node("review_frames", make_review_frames(frame_store))
+    builder.add_node("prepare_frame_redos", prepare_frame_redos)
+    builder.add_node(
+        "regenerate_frame",
+        make_regenerate_frame(image_generator),
+        input_schema=FrameRedoInput,
+    )
+    builder.add_node("frames_approved", make_approve_frames(frame_store))
+    builder.add_node("frames_cancelled", frames_cancelled)
 
     # 连边
     builder.add_edge(START, "story_planning")
@@ -119,10 +173,31 @@ def build_graph(
         ["generate_character_references", "generate_scene_references"],
         "collect_reference_assets",
     )
-    builder.add_edge("collect_reference_assets", END)
+    builder.add_conditional_edges(
+        "collect_reference_assets",
+        route_after_references,
+        path_map=["prepare_shot_frames", END],
+    )
+    builder.add_conditional_edges(
+        "prepare_shot_frames",
+        dispatch_shot_frames,
+        path_map=["generate_shot_frames"],
+    )
+    builder.add_edge("generate_shot_frames", "collect_shot_frames")
+    builder.add_edge("collect_shot_frames", "check_frames")
+    # 检查与审核节点通过 Command 选择唯一出口，不再添加静态出边。
+    builder.add_conditional_edges(
+        "prepare_frame_redos",
+        dispatch_frame_redos,
+        path_map=["regenerate_frame"],
+    )
+    builder.add_edge("regenerate_frame", "check_frames")
+    builder.add_edge("frames_approved", END)
+    builder.add_edge("frames_cancelled", END)
     builder.add_edge("storyboard_cancelled", END)
-
-    return builder.compile(checkpointer=checkpointer)
+    return builder.compile(checkpointer=checkpointer).with_config(
+        {"max_concurrency": concurrency}
+    )
 
 
 graph = build_graph(build_text_model())

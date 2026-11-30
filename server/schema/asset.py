@@ -57,8 +57,8 @@ class Asset(BaseModel):
     """
 
     model_config = ConfigDict(extra="forbid")
-    purpose: Literal["character_reference", "scene_reference"]
-    owner_id: str = Field(pattern=r"^(char|scene)_[a-z0-9_]+$")
+    purpose: Literal["character_reference", "scene_reference", "shot_start", "shot_end"]
+    owner_id: str = Field(pattern=r"^(char|scene|shot)_[a-z0-9_]+$")
     version: int = Field(ge=0)
     request_id: str = Field(pattern=r"^img_[a-z0-9_]+$")
     status: Literal["succeeded", "failed"]
@@ -68,7 +68,6 @@ class Asset(BaseModel):
     image: GeneratedImage | None = None
     error_code: str | None = None
     reference_images: list[ImageReference] = Field(default_factory=list)
-
 
     # Asset 创建之后，会自动进行校验
     # Asset(...)、Asset.model_validate(...) 和 Asset.model_validate_json(...) 都会触发它。
@@ -85,7 +84,7 @@ class Asset(BaseModel):
                 self.image.prompt,
                 self.image.negative_prompt,
                 self.image.size,
-                self.image.reference_images
+                self.image.reference_images,
             ) != (
                 self.request_id,
                 self.purpose,
@@ -94,7 +93,7 @@ class Asset(BaseModel):
                 self.prompt,
                 self.negative_prompt,
                 self.size,
-                self.reference_images
+                self.reference_images,
             ):
                 raise ValueError("成功图片必须与素材请求完全对应")
         elif self.image is not None or not self.error_code:
